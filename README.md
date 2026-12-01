@@ -31,7 +31,19 @@ With [discworld-vitals](https://github.com/wizardquack/mallardx-discworld-vitals
 installed and a snapshot captured (run its `/skills-refresh`), the
 spellcheck table gains four extra columns per stage: success chance,
 your current level + bonus in the stage's skill, and a hint at the
-bonus delta needed to reach the next chance tier.
+bonus delta (and roughly how many levels that is) needed to reach the
+next chance tier.
+
+### Stat modifiers
+
+Both `/spell` and `/spellskill` take stat modifiers, for planning around
+buffs you don't have on right now: `/spell wgs +2i`, `/spellskill fire
+tm +3c`, or several at once (`+2i+3c`, `+2i -1d`). `c`/`d`/`i`/`s`/`w`
+move Con/Dex/Int/Str/Wis from your base stats, and bonus, chance and the
+bonus still needed are recomputed as if you had them; a moved bonus shows
+its change, e.g. `162 (+12)`. Modifiers only apply to that command. They
+need a discworld-vitals newer than 0.16.0, with both `/skills-refresh` and
+`/stats-refresh` run at least once.
 
 ## `/spellskill` — spells by skill
 
@@ -41,6 +53,7 @@ The inverse lookup. `/spell wgs` asks *what skills does this spell check?*;
 ```
 /spellskill <skill>       spells checking that skill, likeliest cast first
 /spellskill <skill> tm    same rows, ordered by TM likelihood
+/spellskill <skill> +2i   as if you had +2 Int (see Stat modifiers above)
 /spellskill help          usage banner + the list of skills spells check
 ```
 
@@ -50,10 +63,10 @@ dedicated command is how you get the `tm` ordering.
 ```
 Spells using fire (16 spells, 17 stages)
   Bonus: 150   Level: 128   Ordered by: success chance
-  nick   Spell                             Stage  Chance  Max   Need  Consumes
-  fnp    Fyodor's Nimbus of Porterage        2/6     90%  160   +10b  -
-  kof    Kamikaze Oryctolagus Flammula       2/4     90%  160   +10b  yes
-  kof    Kamikaze Oryctolagus Flammula       4/4     90%  160   +10b  yes
+  nick   Spell                             Stage  Chance  Max             Need  Consumes
+  fnp    Fyodor's Nimbus of Porterage        2/6     90%  160   +10b (+26 lvl)  -
+  kof    Kamikaze Oryctolagus Flammula       2/4     90%  160   +10b (+26 lvl)  yes
+  kof    Kamikaze Oryctolagus Flammula       4/4     90%  160   +10b (+26 lvl)  yes
   ...
 ```
 
@@ -63,7 +76,8 @@ Spells using fire (16 spells, 17 stages)
   spell's total*.
 - **`Chance`** is the same math as the `/spell` card's spellcheck table —
   how many of the stage's ten thresholds your bonus clears. **`Max`** is
-  the bonus for `>99%`, and **`Need`** the delta to it.
+  the bonus for `>99%`, and **`Need`** the delta to it, with roughly how
+  many levels that takes.
 - **`Consumes`** flags whether casting costs you a component. Spells
   needing a *reusable* prop (a staff, a mirror) read `-` alongside those
   needing nothing at all — the column asks what a cast costs, not what it

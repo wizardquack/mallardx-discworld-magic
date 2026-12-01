@@ -32,6 +32,7 @@
 
 local spells      = require("spelldata")
 local SKILL_PATHS = require("skill_paths")
+local stat_mods   = require("stat_mods")
 
 -- Type → mud.note style. Used for both inline spell-name colouring inside
 -- the info card and for the per-type headers in the list view.
@@ -208,28 +209,123 @@ end
 
 local skills_snapshot = nil
 
+-- Stat-modifier support ("/spell wgs +2i"): vitals' skills.updated payload
+-- carries `stat_codes` (skill path → 5-letter stat code), and its
+-- stats.updated carries the base stats from `score stats`. Both are needed
+-- to re-read a bonus as if the stats were moved (src/stat_mods.lua).
+local stat_codes = nil
+local base_stats = nil
+
+-- The modifiers in force for the command being rendered (nil = none). Set
+-- only for the duration of a render by with_mods(); click handlers capture
+-- it via keep_mods() so a drill-down keeps the same assumptions.
+local cur_mods = nil
+
 events.on("net.mallard.discworld.skills.updated", function(data)
   if type(data) == "table" and type(data.snapshot) == "table" then
     skills_snapshot = data.snapshot
+    if type(data.stat_codes) == "table" then stat_codes = data.stat_codes end
+  end
+end)
+
+events.on("net.mallard.discworld.stats.updated", function(data)
+  if type(data) == "table" and type(data.snapshot) == "table"
+     and type(data.snapshot.stats) == "table" then
+    base_stats = data.snapshot.stats
   end
 end)
 
 local function refresh_skills_snapshot()
   events.emit("net.mallard.discworld.skills.request", {})
+  events.emit("net.mallard.discworld.stats.request", {})
 end
 
 refresh_skills_snapshot()
 
+local function with_mods(mods, fn)
+  local prev = cur_mods
+  cur_mods = mods
+  local ok, err = pcall(fn)
+  cur_mods = prev
+  if not ok then error(err, 0) end
+end
+
+-- Wrap a click handler so it re-renders under the modifiers in force now.
+local function keep_mods(fn)
+  local mods = cur_mods
+  return function() with_mods(mods, fn) end
+end
+
 -- For a parsed spellcheck row, look up the current (level, bonus) in
--- the cached snapshot. Returns (level, bonus) — both nil if we don't
--- have data for that skill (no snapshot, or snapshot doesn't carry
--- the skill, or skill name isn't in our short→path map).
+-- the cached snapshot. Returns (level, bonus, base_bonus, mult) — level and
+-- bonus nil if we don't have data for that skill (no snapshot, or snapshot
+-- doesn't carry the skill, or skill name isn't in our short→path map).
+-- Under modifiers `bonus` is the modified one and `base_bonus` the
+-- unstatted reading; `mult` is the multiplicator behind `bonus` (nil at
+-- level 0), for turning a bonus gap into levels.
 local function skill_lookup(skill_short_name)
   if not skills_snapshot then return nil, nil end
   local path = SKILL_PATHS[skill_short_name]
   if not path then return nil, nil end
-  return skills_snapshot.level and skills_snapshot.level[path],
-         skills_snapshot.bonus and skills_snapshot.bonus[path]
+  local level = skills_snapshot.level and skills_snapshot.level[path]
+  local bonus = skills_snapshot.bonus and skills_snapshot.bonus[path]
+  if type(level) ~= "number" or type(bonus) ~= "number" then return level, bonus end
+  local code = stat_codes and stat_codes[path]
+  local adj, mult = stat_mods.adjust_bonus(level, bonus, code, base_stats, cur_mods)
+  if not adj then return level, bonus, bonus end
+  return level, adj, bonus, mult
+end
+
+-- Bonus cell text: "429", or "429 (+9)" when modifiers moved it.
+local function bonus_text(bonus, base_bonus)
+  local t = tostring(bonus)
+  if base_bonus and bonus ~= base_bonus then
+    t = t .. " (" .. stat_mods.signed(bonus - base_bonus) .. ")"
+  end
+  return t
+end
+
+-- " (+6 lvl)" — the levels needed to gain `delta` bonus, or "" when the
+-- multiplicator is unknown (level 0) or the count can't be computed.
+local function levels_suffix(level, bonus, mult, delta)
+  if not (mult and level and delta and delta > 0) then return "" end
+  local need = stat_mods.level_for_bonus(bonus + delta, mult)
+  if not need or need <= level then return "" end
+  return string.format(" (+%d lvl)", need - level)
+end
+
+-- "  assuming +2 Int (18→20)" under a listing's header.
+local function print_mods_banner()
+  if not cur_mods then return end
+  mud.note(mud.span("  assuming ", { fg = "light black" }),
+    mud.span(stat_mods.describe(cur_mods, base_stats), { fg = "yellow" }))
+end
+
+-- Check that everything modifiers need is to hand, explaining what's
+-- missing otherwise. Returns true when the command can go ahead.
+local function mods_ready(mods)
+  refresh_skills_snapshot()
+  if not skills_snapshot then
+    mud.note("Stat modifiers need your skills — run /skills-refresh (discworld-vitals).",
+      { fg = "red" })
+    return false
+  end
+  if not stat_codes then
+    mud.note("Stat modifiers need a newer discworld-vitals (it doesn't send stat codes yet).",
+      { fg = "red" })
+    return false
+  end
+  if not base_stats then
+    mud.note("Stat modifiers need your stats — run /stats-refresh (discworld-vitals).",
+      { fg = "red" })
+    return false
+  end
+  local moved, err = stat_mods.apply_stats(base_stats, mods)
+  if not moved then
+    mud.note("Can't apply modifiers: " .. err .. ".", { fg = "red" })
+    return false
+  end
+  return true
 end
 
 -- ---------------------------------------------------------------------
@@ -265,17 +361,17 @@ end
 --   passed 1..4     → delta to threshold[5]  → 50% chance
 --   passed 5..9     → delta to threshold[10] → >99% chance
 --   passed = 10     → "max" (nothing left to chase)
--- The original tt_dw additionally translates the bonus delta to a level
--- via @level_for_bonus, which depends on the skill's stat multiplicator.
--- We don't have stat data, so we just report the bonus delta — that's
--- the proximate, true number; mapping to levels is a derived display.
+-- Like tt_dw we also translate the bonus delta into levels, via the
+-- multiplicator backed out of your (level, bonus) — "+12b (+6 lvl) for
+-- 50%". At level 0 there's no multiplicator to back out, so the levels
+-- part is left off.
 --
 -- Layout note: number-first phrasing (`+Nb for X%`) reads as "spend +N
 -- bonus to unlock X% chance". The trailing `b` is a unit suffix that
 -- disambiguates +N from being a level delta — bonus and level are right
 -- next to each other in the row. We left-align the column so every
 -- row's "+" lands at the same column position.
-local function compute_hint(bonus, passed, thresholds)
+local function compute_hint(bonus, passed, thresholds, level, mult)
   local target_idx, target_label
   if passed == 0 then
     target_idx, target_label = 1, "10%"
@@ -290,7 +386,8 @@ local function compute_hint(bonus, passed, thresholds)
   if not need then return "" end
   local delta = need - bonus
   if delta <= 0 then return target_label end   -- shouldn't happen given passed semantics, but cheap guard
-  return string.format("+%db for %s", delta, target_label)
+  return string.format("+%db%s for %s", delta,
+    levels_suffix(level, bonus, mult, delta), target_label)
 end
 
 -- Build the spellcheck table from the parsed rows. Each row in
@@ -336,7 +433,7 @@ local function render_spellcheck(rows)
   -- Trailing column widths (skills-aware columns).
   local chance_w = 6   -- ">99%" / "<1%" / "100%" all fit; header "Chance" = 6
   local level_w  = 5   -- "Level"
-  local bonus_w  = 5   -- "Bonus"
+  local bonus_w  = 5   -- "Bonus" (widened below for a modified "429 (+9)")
 
   -- Pre-compute every row's per-cell views so we can:
   --   (a) size the Hint column to the widest actual hint
@@ -346,17 +443,18 @@ local function render_spellcheck(rows)
   local hint_w   = #"Hint"
   for _, r in ipairs(rows) do
     local row_view = { skill = r.skill, nums = r.nums }
-    local _level, bonus = nil, nil
+    local _level, bonus, base_bonus, mult = nil, nil, nil, nil
     if show_skills_cols then
-      _level, bonus = skill_lookup(r.skill)
+      _level, bonus, base_bonus, mult = skill_lookup(r.skill)
       if bonus then
         local passed, chance_label = compute_chance(bonus, r.nums)
         row_view.passed   = passed
         row_view.chance   = chance_label
         row_view.level_s  = _level and tostring(_level) or "-"
-        row_view.bonus_s  = tostring(bonus)
-        row_view.hint     = compute_hint(bonus, passed, r.nums)
+        row_view.bonus_s  = bonus_text(bonus, base_bonus)
+        row_view.hint     = compute_hint(bonus, passed, r.nums, _level, mult)
         if #row_view.hint > hint_w then hint_w = #row_view.hint end
+        if #row_view.bonus_s > bonus_w then bonus_w = #row_view.bonus_s end
       end
     end
     -- Per-threshold style sequence — built whether or not we have a
@@ -375,6 +473,7 @@ local function render_spellcheck(rows)
 
   -- ---------- Spellcheck: heading ----------
   mud.note(mud.span("  Spellcheck:", PALETTE.bold_label))
+  print_mods_banner()
 
   -- ---------- Header row ----------
   -- Spans are constructed per region. Band labels are tier-coloured
@@ -592,7 +691,7 @@ local function show_summary_row(nick)
   local click_style = {}
   for k, v in pairs(style) do click_style[k] = v end
   click_style.underline = true
-  click_style.on_click = function() show_card(s) end
+  click_style.on_click = keep_mods(function() show_card(s) end)
   local pad = SUMMARY_NICK_W - #s.nick
   local spans = {
     mud.span("  "),
@@ -807,7 +906,7 @@ local function show_skill_list(skill, mode, opts)
     return
   end
 
-  local level, bonus = skill_lookup(skill)
+  local level, bonus, base_bonus, mult = skill_lookup(skill)
 
   -- Per-row derived values. Only computed when we have a bonus; without
   -- one the Chance and Need columns are dropped entirely (same treatment
@@ -817,7 +916,9 @@ local function show_skill_list(skill, mode, opts)
       r.passed, r.chance = compute_chance(bonus, r.nums)
       r.tm = tm_score(r.passed)
       local delta = (r.max or 0) - bonus
-      r.need = delta > 0 and string.format("+%db", delta) or "done"
+      r.need = delta > 0
+        and string.format("+%db%s", delta, levels_suffix(level, bonus, mult, delta))
+        or "done"
     end
   end
   sort_rows(rows, mode, bonus)
@@ -843,7 +944,7 @@ local function show_skill_list(skill, mode, opts)
   if bonus then
     local spans = {
       mud.span("  Bonus: ", PALETTE.label),
-      mud.span(tostring(bonus)),
+      mud.span(bonus_text(bonus, base_bonus)),
     }
     if level then
       table.insert(spans, mud.span("   Level: ", PALETTE.label))
@@ -852,6 +953,7 @@ local function show_skill_list(skill, mode, opts)
     table.insert(spans, mud.span("   Ordered by: ", PALETTE.label))
     table.insert(spans, mud.span(mode == "tm" and "TM likelihood" or "success chance"))
     mud.note(table.unpack(spans))
+    print_mods_banner()
   else
     mud.note("  (Tip: run /skills-refresh with the discworld-vitals plugin installed to additionally see success chance and the bonus you still need.)",
       { italic = true })
@@ -926,7 +1028,7 @@ local function show_skill_list(skill, mode, opts)
     local click_style = {}
     for k, v in pairs(type_style) do click_style[k] = v end
     click_style.underline = true
-    click_style.on_click = function() show_card(r.spell) end
+    click_style.on_click = keep_mods(function() show_card(r.spell) end)
 
     local spans = { mud.span("  "), mud.span(r.nick, click_style) }
     local pad = nick_w - #r.nick
@@ -986,7 +1088,7 @@ local function show_skill_list(skill, mode, opts)
       local cs = {}
       for k, v in pairs(st) do cs[k] = v end
       cs.underline = true
-      cs.on_click = function() show_card(s) end
+      cs.on_click = keep_mods(function() show_card(s) end)
       table.insert(spans, mud.span(nick, cs))
     end
     table.insert(spans, mud.span(")", { italic = true }))
@@ -998,6 +1100,7 @@ local function show_skill_help()
   mud.note("Usage: /spellskill <skill> [tm]", { bold = true })
   mud.note("       /spellskill fire       spells checking fire, likeliest cast first")
   mud.note("       /spellskill fire tm    same rows, ordered by TM likelihood")
+  mud.note("       /spellskill fire +2i   as if you had +2 Int (c/d/i/s/w, stackable)")
   mud.note("       /spellskill help       show this banner")
   mud.note("A full dotted path works too: /spellskill magic.methods.elemental.fire")
   mud.note("Skills:", { bold = true })
@@ -1151,6 +1254,7 @@ local function show_help()
   mud.note("  /spell wgs           full info for Wungle's Great Sucking")
   mud.note("  /spell fire          every spell checking the fire method")
   mud.note("  /spell gaze          all spells matching 'gaze'")
+  mud.note("  /spell wgs +2i       as if you had +2 Int (c/d/i/s/w; +2i+3c, -1d also work)")
   mud.note("See also /spellskill (alias /ss) for TM-likelihood ordering.")
 end
 
@@ -1230,16 +1334,29 @@ end
 -- `mud.command` matches on the exact name `spell`, so the natural
 -- pluralisation `/spells` no longer collides — only `/spell` (with
 -- optional whitespace-delimited args) dispatches here.
-mud.command("spell", function(m)
-  local arg = m.args
-  if arg == "" then
-    dispatch(nil)
-  else
-    dispatch(arg)
+-- Split stat modifiers ("+2i -1d") off a command's args and run `fn(rest)`
+-- under them. Nothing is persisted: they apply to this one command.
+local function run_with_mods(args, fn)
+  local mods, rest, err = stat_mods.parse(args or "")
+  if err then
+    mud.note("Can't read that: " .. err .. ".", { fg = "red" })
+    return
   end
+  if mods and not mods_ready(mods) then return end
+  with_mods(mods, function() fn(rest) end)
+end
+
+mud.command("spell", function(m)
+  run_with_mods(m.args, function(arg)
+    if arg == "" then
+      dispatch(nil)
+    else
+      dispatch(arg)
+    end
+  end)
 end, {
   description = "Show information about a spell: source, components, and skill requirements.",
-  usage = "spell — list all known spells; spell <query> — match by name, acronym, description, or skill; spell help — usage examples.",
+  usage = "spell — list all known spells; spell <query> [+2i -1d ...] — match by name, acronym, description, or skill, optionally as if your stats were moved; spell help — usage examples.",
   -- `/sp` shortcut. Ignored by Mallard < 0.15 (unknown opts keys are silently
   -- dropped), so this stays backward-compatible without a minimum_app_version bump.
   aliases = "sp",
@@ -1250,9 +1367,9 @@ end, {
 -- `/ss` is unclaimed across the plugin set — note `/skill` and `/sk` belong
 -- to discworld-vitals' skill-goal tracker, which is a different thing.
 mud.command("spellskill", function(m)
-  skill_dispatch(m.args)
+  run_with_mods(m.args, skill_dispatch)
 end, {
   description = "List every spell that checks a given skill, with your success chance and the bonus needed to max it.",
-  usage = "spellskill <skill> — spells checking that skill, likeliest cast first; spellskill <skill> tm — ordered by TM likelihood; spellskill help — usage and the list of skills.",
+  usage = "spellskill <skill> [tm] [+2i -1d ...] — spells checking that skill, likeliest cast first (tm: by TM likelihood), optionally as if your stats were moved; spellskill help — usage and the list of skills.",
   aliases = "ss",
 })
