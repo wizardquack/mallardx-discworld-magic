@@ -91,6 +91,29 @@ where a teaching moment is likeliest — float to the top. Without a
 `/skills-refresh` snapshot both modes drop the chance columns and fall
 back to a max-bonus ladder, cheapest to master first.
 
+## `/tome` — spell tomes
+
+Click the **Tome** line on any `/spell` card (or type `/tome <name
+fragment>`) for that book's summary: where it's shelved and every spell
+it teaches, each nick clickable back into its `/spell` card. `/tome` on
+its own lists all 22 tomes with their spell counts.
+
+```
+Spelles of thee Arte of Fyre
+  Location: Unseen University library, Ankh-Morpork (#4 on the library map)
+  Looks like: a slightly charred grimoire
+  Spells (4):
+  aiw     Atmospheric Inscription Wonder
+  baf     Bifram's Amazing Fireworks
+  ...
+```
+
+Locations, appearances ("Looks like: a slightly charred grimoire" — how
+the book reads in the room) and directions come from the
+[dwmud.fyi wiki](https://dwmud.fyi/wiki/), cross-checked against tt_dw's
+map. Unseen University tomes carry their number on the wiki's UU library
+map.
+
 ## `/mindspace` — spell-memory budget
 
 Wizards and witches can only hold so many spells in their head at once:

@@ -33,6 +33,7 @@
 local spells      = require("spelldata")
 local SKILL_PATHS = require("skill_paths")
 local stat_mods   = require("stat_mods")
+local TOMES       = require("tomes")
 
 -- Type → mud.note style. Used for both inline spell-name colouring inside
 -- the info card and for the per-type headers in the list view.
@@ -60,6 +61,43 @@ table.sort(SORTED_NICKS, function(a, b)
 end)
 
 local function lower(s) return string.lower(s or "") end
+
+-- Canonical nick per spell, and its alternates. Four spells carry a
+-- space-separated alias list in `nick` ("cmseq cms2", "ehai eham eha2",
+-- "sfper sfp2", "sssu sss2"). The TABLE KEY is the canonical handle: it's
+-- what an exact /spell lookup indexes and what every listing shows, so
+-- columns stay one nick wide. The rest surface on the card header
+-- ("also ...") and resolve as exact lookups via ALIAS_TO_KEY.
+local KEY_OF       = {}   -- spell table → its key
+local ALIASES      = {}   -- key → list of alternate nicks (may be empty)
+local ALIAS_TO_KEY = {}   -- alternate nick → key
+for _, key in ipairs(SORTED_NICKS) do
+  local sp = spells[key]
+  KEY_OF[sp] = key
+  ALIASES[key] = {}
+  for alt in string.gmatch(sp.nick or "", "%S+") do
+    if alt ~= key and not spells[alt] then
+      table.insert(ALIASES[key], alt)
+      ALIAS_TO_KEY[alt] = key
+    end
+  end
+end
+
+-- Tome index: lowercased tome name → { name = display name, nicks = {...} },
+-- nicks in SORTED_NICKS (full-name) order. TOME_KEYS is the sorted key list.
+local TOME_INDEX, TOME_KEYS = {}, {}
+for _, nick in ipairs(SORTED_NICKS) do
+  local t = spells[nick].tome
+  if t and t ~= "" then
+    local key = string.lower(t)
+    if not TOME_INDEX[key] then
+      TOME_INDEX[key] = { name = t, nicks = {} }
+      table.insert(TOME_KEYS, key)
+    end
+    table.insert(TOME_INDEX[key].nicks, nick)
+  end
+end
+table.sort(TOME_KEYS)
 
 -- Substring match across nick, name, and description. Case-insensitive.
 local function fuzzy_matches(query)
@@ -123,8 +161,7 @@ local PALETTE = {
   comp_body  = { fg = "magenta" },
   comp_paren = { fg = "light magenta", bold = true },
 
-  -- Tome: yellow + underline. tt_dw renders it as a clickable book lookup;
-  -- the underline at least signals "this is the canonical name to search".
+  -- Tome: yellow + underline; clicking it opens the tome summary (/tome).
   tome      = { fg = "yellow", underline = true },
 
   -- "max" hint cell: green bold (you're done; nothing left to chase).
@@ -598,6 +635,10 @@ local function components_spans(components)
   return out
 end
 
+-- Forward declaration: the card's Tome link opens the tome summary, which
+-- is defined after show_summary_row (it lists its spells with that).
+local show_tome
+
 -- Print one full info card. Per-region styling via mud.span — each line
 -- mixes a light-green label with a value coloured by what it represents.
 local function show_card(s)
@@ -614,9 +655,14 @@ local function show_card(s)
   local nick_style = {}
   for k, v in pairs(type_style) do nick_style[k] = v end
   nick_style.bold = nil
+  local key = KEY_OF[s] or s.nick
+  local nick_text = key
+  if ALIASES[key] and #ALIASES[key] > 0 then
+    nick_text = key .. "; also " .. table.concat(ALIASES[key], ", ")
+  end
   mud.note(
     mud.span(s.name, name_style),
-    mud.span(" (" .. s.nick .. ")", nick_style)
+    mud.span(" (" .. nick_text .. ")", nick_style)
   )
 
   -- Description in type-tier + italic. tt_dw renders the description in
@@ -658,7 +704,11 @@ local function show_card(s)
   end
 
   if s.tome and s.tome ~= "" then
-    field_line("Tome", s.tome, PALETTE.tome)
+    local key = lower(s.tome)
+    local tome_style = {}
+    for k, v in pairs(PALETTE.tome) do tome_style[k] = v end
+    tome_style.on_click = keep_mods(function() show_tome(key) end)
+    field_line("Tome", s.tome, tome_style)
   end
 
   if s.learnt_at and s.learnt_at ~= "" then
@@ -683,7 +733,8 @@ end
 -- underline the nickname to signal it's interactive, but ONLY the nick
 -- text itself — the trailing padding gets its own un-styled span so the
 -- underline doesn't extend across empty space (and the clickable region
--- doesn't extend through it either).
+-- doesn't extend through it either). `nick` is the table key — never
+-- s.nick, which can hold several space-separated aliases.
 local SUMMARY_NICK_W = 7
 local function show_summary_row(nick)
   local s = spells[nick]
@@ -692,10 +743,10 @@ local function show_summary_row(nick)
   for k, v in pairs(style) do click_style[k] = v end
   click_style.underline = true
   click_style.on_click = keep_mods(function() show_card(s) end)
-  local pad = SUMMARY_NICK_W - #s.nick
+  local pad = SUMMARY_NICK_W - #nick
   local spans = {
     mud.span("  "),
-    mud.span(s.nick, click_style),
+    mud.span(nick, click_style),
   }
   if pad > 0 then
     table.insert(spans, mud.span(string.rep(" ", pad)))
@@ -703,6 +754,84 @@ local function show_summary_row(nick)
   table.insert(spans, mud.span(" "))
   table.insert(spans, mud.span(s.name, style))
   mud.note(table.unpack(spans))
+end
+
+-- ---------------------------------------------------------------------
+-- Tome summary (/tome, and the card's clickable Tome)
+-- ---------------------------------------------------------------------
+
+-- Summary of one tome: name, where it's shelved, and its spells (each nick
+-- clickable back into its /spell card). `key` is the lowercased tome name.
+show_tome = function(key)
+  local t = TOME_INDEX[key]
+  if not t then return end
+  mud.note(mud.span(t.name, { fg = "yellow", bold = true, underline = true }))
+  local info = TOMES[key] or {}
+  local where = info.where or {}
+  if #where > 0 then
+    for i, place in ipairs(where) do
+      mud.note(
+        mud.span(i == 1 and "  Location: " or "            ", PALETTE.label),
+        mud.span(place)
+      )
+    end
+  else
+    mud.note(
+      mud.span("  Location: ", PALETTE.label),
+      mud.span("unknown", { italic = true })
+    )
+  end
+  if info.looks then
+    mud.note(
+      mud.span("  Looks like: ", PALETTE.label),
+      mud.span(info.looks, { fg = "yellow" })
+    )
+  end
+  if info.notes then
+    mud.note(mud.span("  " .. info.notes, { italic = true }))
+  end
+  mud.note(mud.span(string.format("  Spells (%d):", #t.nicks), PALETTE.label))
+  for _, nick in ipairs(t.nicks) do
+    show_summary_row(nick)
+  end
+end
+
+-- One clickable tome per line, with its spell count.
+local function show_tome_row(key)
+  local t = TOME_INDEX[key]
+  local style = {}
+  for k, v in pairs(PALETTE.tome) do style[k] = v end
+  style.on_click = keep_mods(function() show_tome(key) end)
+  mud.note(
+    mud.span("  "),
+    mud.span(t.name, style),
+    mud.span(string.format(" (%d)", #t.nicks), { fg = "white" })
+  )
+end
+
+local function tome_dispatch(arg)
+  arg = arg or ""
+  if arg == "" or lower(arg) == "help" then
+    mud.note("Usage: /tome <name fragment>   a tome's location and spells", { bold = true })
+    mud.note(string.format("Spell tomes (%d):", #TOME_KEYS), { bold = true })
+    for _, key in ipairs(TOME_KEYS) do show_tome_row(key) end
+    return
+  end
+  local q = lower(arg)
+  if TOME_INDEX[q] then show_tome(q) return end
+  local hits = {}
+  for _, key in ipairs(TOME_KEYS) do
+    if key:find(q, 1, true) then table.insert(hits, key) end
+  end
+  if #hits == 0 then
+    mud.note("No tome matches " .. arg .. " — try /tome for the full list.",
+      { fg = "red" })
+  elseif #hits == 1 then
+    show_tome(hits[1])
+  else
+    mud.note(string.format("%d tomes match %q:", #hits, arg), { bold = true })
+    for _, key in ipairs(hits) do show_tome_row(key) end
+  end
 end
 
 -- ---------------------------------------------------------------------
@@ -1255,7 +1384,8 @@ local function show_help()
   mud.note("  /spell fire          every spell checking the fire method")
   mud.note("  /spell gaze          all spells matching 'gaze'")
   mud.note("  /spell wgs +2i       as if you had +2 Int (c/d/i/s/w; +2i+3c, -1d also work)")
-  mud.note("See also /spellskill (alias /ss) for TM-likelihood ordering.")
+  mud.note("See also /spellskill (alias /ss) for TM-likelihood ordering,")
+  mud.note("and /tome for where a spell's tome is shelved.")
 end
 
 -- ---------------------------------------------------------------------
@@ -1286,7 +1416,7 @@ local function dispatch(arg)
 
   -- Exact-nick first. /spell wgs should never get confused by a partial
   -- name match somewhere else in the data.
-  local exact = spells[lower(arg)]
+  local exact = spells[lower(arg)] or spells[ALIAS_TO_KEY[lower(arg)] or ""]
   if exact then
     show_card(exact)
     return
@@ -1372,4 +1502,13 @@ end, {
   description = "List every spell that checks a given skill, with your success chance and the bonus needed to max it.",
   usage = "spellskill <skill> [tm] [+2i -1d ...] — spells checking that skill, likeliest cast first (tm: by TM likelihood), optionally as if your stats were moved; spellskill help — usage and the list of skills.",
   aliases = "ss",
+})
+
+-- Tome summaries: where each spell tome is shelved and what it teaches.
+-- Also reached by clicking the Tome line on a /spell card.
+mud.command("tome", function(m)
+  run_with_mods(m.args, tome_dispatch)
+end, {
+  description = "Show where a spell tome is shelved and which spells it contains.",
+  usage = "tome — list all spell tomes; tome <name fragment> — that tome's location and spells (click a spell for its /spell card).",
 })
