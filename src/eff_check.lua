@@ -144,10 +144,50 @@ local USAGE = {
   gshg = "/gshg [bonus] [N%] — rate witch kitchen utensils for your defensive bonus.",
 }
 
+-- The `/eff help` and `/gshg help` pages (also shown on unreadable args).
+local HELP = {
+  eff = {
+    cmd = "eff",
+    summary = "rate wizard floating shields for your defensive bonus",
+    item = "shield",
+  },
+  gshg = {
+    cmd = "gshg",
+    summary = "rate witch floating kitchen utensils for your defensive bonus",
+    item = "utensil",
+  },
+}
+
+local function show_help(guild)
+  local h, help = HELP[guild], require("help")
+  local c = h.cmd
+  help.render({
+    cmd = c, summary = h.summary,
+    rows = {
+      { c,                  "every " .. h.item .. ", rated against your defensive bonus" },
+      { c .. " <bonus>",    "...against that bonus instead" },
+      { c .. " [bonus] <N>%", "...with N% added to every item's weight" },
+      { c .. " help",       "show this help" },
+    },
+    notes = {
+      { "your bonus comes from discworld-vitals' skills snapshot; ",
+        { "score", "game" }, " refreshes it" },
+      "* marks the lightest item that fits your bonus well",
+    },
+    examples = { c .. " 350", c .. " 350 15%" },
+    see_also = { guild == "eff" and "gshg" or "eff" },
+  })
+end
+
 local function run(guild, raw)
   local a = M.parse_args(raw)
-  if a.help or a.error then
-    mud.note(USAGE[guild], { fg = "cyan" })
+  if a.help then show_help(guild) return end
+  if a.error then
+    local p = require("help").prefix()
+    mud.note(mud.span("Can't read that — try ", { fg = "yellow" }),
+      mud.span(p .. guild .. " help", { fg = "light cyan", bold = true, underline = true,
+        send = p .. guild .. " help" }),
+      mud.span(".", { fg = "yellow" }))
     return
   end
 

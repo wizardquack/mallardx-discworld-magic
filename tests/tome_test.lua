@@ -121,7 +121,7 @@ end)
 
 test("/tome with no args lists every tome, clickable", function()
   run("tome", "")
-  has("Spell tomes (22):")
+  has("tomes (22)")
   local click = click_for("Weather Magick")
   h.notes = {}
   click()

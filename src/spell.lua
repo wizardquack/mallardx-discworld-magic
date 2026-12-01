@@ -34,6 +34,7 @@ local spells      = require("spelldata")
 local SKILL_PATHS = require("skill_paths")
 local stat_mods   = require("stat_mods")
 local TOMES       = require("tomes")
+local help        = require("help")
 
 -- Type → mud.note style. Used for both inline spell-name colouring inside
 -- the info card and for the per-type headers in the list view.
@@ -811,9 +812,21 @@ end
 
 local function tome_dispatch(arg)
   arg = arg or ""
-  if arg == "" or lower(arg) == "help" then
-    mud.note("Usage: /tome <name fragment>   a tome's location and spells", { bold = true })
-    mud.note(string.format("Spell tomes (%d):", #TOME_KEYS), { bold = true })
+  if arg == "" or lower(arg) == "help" or arg == "?" then
+    help.render({
+      cmd = "tome",
+      summary = "where each spell tome is shelved, and what it teaches",
+      rows = {
+        { "tome",                 "list every tome (below)" },
+        { "tome <name fragment>", "that tome's location and spells" },
+        { "tome help",            "show this help" },
+      },
+      notes = { "click a tome below, or a spell in a tome, to open it" },
+      examples = { "tome wynd" },
+      see_also = { "spell" },
+    })
+    mud.note("")
+    help.section(string.format("tomes (%d)", #TOME_KEYS))
     for _, key in ipairs(TOME_KEYS) do show_tome_row(key) end
     return
   end
@@ -824,7 +837,7 @@ local function tome_dispatch(arg)
     if key:find(q, 1, true) then table.insert(hits, key) end
   end
   if #hits == 0 then
-    mud.note("No tome matches " .. arg .. " — try /tome for the full list.",
+    mud.note("No tome matches " .. arg .. " — try " .. help.prefix() .. "tome for the full list.",
       { fg = "red" })
   elseif #hits == 1 then
     show_tome(hits[1])
@@ -1194,9 +1207,9 @@ local function show_skill_list(skill, mode, opts)
   -- be a lie.
   if bonus then
     if mode == "tm" then
-      mud.note("  (/spellskill " .. skill .. " for success-chance order)", { italic = true })
+      mud.note("  (" .. help.prefix() .. "spellskill " .. skill .. " for success-chance order)", { italic = true })
     else
-      mud.note("  (/spellskill " .. skill .. " tm for TM-likelihood order)", { italic = true })
+      mud.note("  (" .. help.prefix() .. "spellskill " .. skill .. " tm for TM-likelihood order)", { italic = true })
     end
   end
 
@@ -1226,13 +1239,24 @@ local function show_skill_list(skill, mode, opts)
 end
 
 local function show_skill_help()
-  mud.note("Usage: /spellskill <skill> [tm]", { bold = true })
-  mud.note("       /spellskill fire       spells checking fire, likeliest cast first")
-  mud.note("       /spellskill fire tm    same rows, ordered by TM likelihood")
-  mud.note("       /spellskill fire +2i   as if you had +2 Int (c/d/i/s/w, stackable)")
-  mud.note("       /spellskill help       show this banner")
-  mud.note("A full dotted path works too: /spellskill magic.methods.elemental.fire")
-  mud.note("Skills:", { bold = true })
+  help.render({
+    cmd = "spellskill", aliases = { "ss" },
+    summary = "every spell that checks a skill, with your chance and the bonus to max it",
+    rows = {
+      { "spellskill <skill>",         "spells checking that skill, likeliest cast first" },
+      { "spellskill <skill> tm",      "same rows, ordered by TM likelihood" },
+      { "spellskill <skill> +2i -1d", "as if your stats were moved (c/d/i/s/w)" },
+      { "spellskill help",            "show this help, and the skills below" },
+    },
+    notes = {
+      { "a full dotted path works too: ", { "magic.methods.elemental.fire" } },
+      { "chances need a skills snapshot from discworld-vitals (", { "skills-refresh", "cmd" }, ")" },
+    },
+    examples = { "spellskill fire", "spellskill fire tm", "spellskill fire +2i" },
+    see_also = { "spell", "tome" },
+  })
+  mud.note("")
+  help.section("skills")
   -- Reuse the /spells column layout so the two listings look related.
   local cell_w = 0
   for _, s in ipairs(SORTED_SKILLS) do
@@ -1279,7 +1303,7 @@ local function skill_dispatch(arg)
     if #hints > 0 then
       mud.note("Did you mean: " .. table.concat(hints, ", ") .. "?")
     else
-      mud.note("Try /spellskill help for the list of skills spells check.")
+      mud.note("Try " .. help.prefix() .. "spellskill help for the list of skills spells check.")
     end
     return
   end
@@ -1375,17 +1399,24 @@ end
 -- ---------------------------------------------------------------------
 
 local function show_help()
-  mud.note("Usage: /spell <nickname | name fragment | description fragment>", { bold = true })
-  mud.note("       /spell           list all spells, grouped by type")
-  mud.note("       /spell <skill>   every spell that checks that skill")
-  mud.note("       /spell help      show this banner")
-  mud.note("Examples:")
-  mud.note("  /spell wgs           full info for Wungle's Great Sucking")
-  mud.note("  /spell fire          every spell checking the fire method")
-  mud.note("  /spell gaze          all spells matching 'gaze'")
-  mud.note("  /spell wgs +2i       as if you had +2 Int (c/d/i/s/w; +2i+3c, -1d also work)")
-  mud.note("See also /spellskill (alias /ss) for TM-likelihood ordering,")
-  mud.note("and /tome for where a spell's tome is shelved.")
+  help.render({
+    cmd = "spell", aliases = { "sp" },
+    summary = "a spell's source, components, and skill requirements",
+    rows = {
+      { "spell",              "list all spells, grouped by type" },
+      { "spell <nickname>",   "full info card, e.g. wgs for Wungle's Great Sucking" },
+      { "spell <text>",       "every spell whose name or description matches" },
+      { "spell <skill>",      "every spell that checks that skill" },
+      { "spell <query> +2i",  "as if your stats were moved (c/d/i/s/w; +2i+3c, -1d)" },
+      { "spell help",         "show this help" },
+    },
+    notes = {
+      { "for TM-likelihood ordering use ", { "spellskill <skill> tm", "cmd" },
+        "; tomes are shelved per ", { "tome", "cmd" } },
+    },
+    examples = { "spell wgs", "spell fire", "spell gaze", "spell wgs +2i" },
+    see_also = { "spellskill", "tome", "mindspace" },
+  })
 end
 
 -- ---------------------------------------------------------------------
@@ -1393,7 +1424,7 @@ end
 -- ---------------------------------------------------------------------
 
 local function show_no_match(query)
-  mud.note("No spells match " .. query .. " — try /spell for the full list.",
+  mud.note("No spells match " .. query .. " — try " .. help.prefix() .. "spell for the full list.",
     { fg = "red" })
 end
 
@@ -1409,7 +1440,7 @@ local function dispatch(arg)
     show_list()
     return
   end
-  if arg == "help" then
+  if lower(arg) == "help" or arg == "?" then
     show_help()
     return
   end

@@ -428,7 +428,25 @@ end)
 -- 10. Commands.
 -- ---------------------------------------------------------------------
 
-mud.command("mindspace", function(_m)
+mud.command("mindspace", function(m)
+  local arg = ((m and m.args) or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+  if arg == "help" or arg == "?" then
+    require("help").render({
+      cmd = "mindspace", aliases = { "mind" },
+      summary = "your spell memory: capacity, what's used, and by which spells",
+      rows = {
+        { "mindspace",      "capacity, used and free, with a per-spell breakdown" },
+        { "mindspace help", "show this help" },
+      },
+      notes = {
+        { "capacity is your ", { "magic.spells.special" }, " bonus + 30, from discworld-vitals" },
+        { "known spells come from typing ", { "spells", "game" },
+          " in game, then stay live as you remember and forget" },
+      },
+      see_also = { "spell" },
+    })
+    return
+  end
   request_skills()   -- pull a fresh total in case vitals updated
   mindspace_card()
 end, {

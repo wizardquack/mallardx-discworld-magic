@@ -307,11 +307,11 @@ end)
 
 test("bare and help both show the banner with the skill list", function()
   run("spellskill", "")
-  assert(has_line("Usage: /spellskill <skill> [tm]"), "banner")
+  assert(has_line("/spellskill (or /ss) — "), "banner")
   assert(has_line("channeling"), "skill list included")
 
   run("spellskill", "help")
-  assert(has_line("Usage: /spellskill <skill> [tm]"), "banner via help")
+  assert(has_line("/spellskill (or /ss) — "), "banner via help")
 end)
 
 -- ---------------------------------------------------------------------
